@@ -64,16 +64,33 @@ function Get-CookieForUrl {
 }
 
 $archiveFile = Join-Path $PSScriptRoot 'download-archive.txt'
+$doneFile = Join-Path $PSScriptRoot 'done.csv'
+
+# 读取已完成记录（done.csv 第一列 原始链接），跳过已成功下载的链接
+$doneUrls = @{}
+if (Test-Path $doneFile) {
+    Get-Content -Path $doneFile -Encoding utf8 |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { $_ -and $_ -ne '原始链接,备注' } |
+        ForEach-Object { $doneUrls[($_ -split ',')[0].Trim()] = $true }
+}
+
 $links = Get-Content -Path $LinkFile -Encoding utf8 |
     ForEach-Object { $_.Trim() } |
     Where-Object { $_ -and -not $_.StartsWith('#') }
+
+$skipped = 0
+$links = @($links | Where-Object {
+    if ($doneUrls.ContainsKey($_)) { $skipped++; return $false }
+    return $true
+})
 
 $hasNode = [bool](Get-Command node -ErrorAction SilentlyContinue)
 
 $total = @($links).Count
 $failed = @()
 
-Write-Host "共 $total 个链接，输出目录: $OutputDir" -ForegroundColor Cyan
+Write-Host "共 $total 个链接，其中 $skipped 个已下载成功将跳过，输出目录: $OutputDir" -ForegroundColor Cyan
 
 $index = 0
 foreach ($url in $links) {
@@ -112,7 +129,11 @@ foreach ($url in $links) {
     $ytArgs += $url
 
     & $ytDlp @ytArgs
-    if ($LASTEXITCODE -ne 0) {
+    if ($LASTEXITCODE -eq 0) {
+        # 真正下载成功才记录到 done.csv
+        Add-Content -Path $doneFile -Value (('{0},' -f $url)) -Encoding utf8
+    }
+    else {
         Write-Warning "[$index/$total] 下载失败 (exit $LASTEXITCODE): $url"
         $failed += $url
     }

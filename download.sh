@@ -93,6 +93,18 @@ get_cookie_for_url() {
 }
 
 ARCHIVE_FILE="$SCRIPT_DIR/download-archive.txt"
+DONE_FILE="$SCRIPT_DIR/done.csv"
+
+# 读取已完成记录（done.csv 第一列 原始链接），跳过已成功下载的链接
+declare -A DONE_URLS=()
+if [ -f "$DONE_FILE" ]; then
+    while IFS=, read -r done_url _ || [ -n "$done_url" ]; do
+        done_url="$(printf '%s' "$done_url" | tr -d '\r')"
+        [ -z "$done_url" ] && continue
+        [ "$done_url" = "原始链接" ] && continue
+        DONE_URLS["${done_url# }"]=1
+    done < "$DONE_FILE"
+fi
 
 # 读取链接，去掉 CR 与空白，跳过空行和注释行
 LINKS=()
@@ -110,9 +122,15 @@ command -v node >/dev/null 2>&1 && HAS_NODE=1
 
 TOTAL=${#LINKS[@]}
 FAILED=()
+SKIPPED=0
 INDEX=0
 
-echo "共 $TOTAL 个链接，输出目录: $OUTPUT_DIR"
+# 统计 done.csv 中将跳过的数量
+for url in ${LINKS[@]+"${LINKS[@]}"}; do
+    [[ -n "${DONE_URLS[$url]+x}" ]] && SKIPPED=$((SKIPPED + 1))
+done
+
+echo "共 $TOTAL 个链接，其中 $SKIPPED 个已下载成功将跳过，输出目录: $OUTPUT_DIR"
 
 for url in ${LINKS[@]+"${LINKS[@]}"}; do
     INDEX=$((INDEX + 1))
@@ -120,6 +138,11 @@ for url in ${LINKS[@]+"${LINKS[@]}"}; do
     if [[ ! "$url" =~ ^https?:// ]]; then
         echo "[$INDEX/$TOTAL] 跳过无效链接: $url" >&2
         FAILED+=("$url")
+        continue
+    fi
+
+    if [ -n "${DONE_URLS[$url]+x}" ]; then
+        SKIPPED=$((SKIPPED + 1))
         continue
     fi
 
@@ -147,13 +170,16 @@ for url in ${LINKS[@]+"${LINKS[@]}"}; do
 
     YT_ARGS+=("$url")
 
-    if ! "$YTDLP" "${YT_ARGS[@]}"; then
+    if "$YTDLP" "${YT_ARGS[@]}"; then
+        # 真正下载成功才记录到 done.csv
+        printf '%s,\n' "$url" >> "$DONE_FILE"
+    else
         echo "[$INDEX/$TOTAL] 下载失败: $url" >&2
         FAILED+=("$url")
     fi
 done
 
-OK=$((TOTAL - ${#FAILED[@]}))
+OK=$((TOTAL - SKIPPED - ${#FAILED[@]}))
 echo ""
 echo "完成: 成功 $OK / $TOTAL"
 if [ "${#FAILED[@]}" -gt 0 ]; then
